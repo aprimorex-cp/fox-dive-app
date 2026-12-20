@@ -10,7 +10,7 @@ public struct MouseHold: Sendable {
     public static let maxStep = 6.0
     public static let minSteps = 8
     /// O que o Fox pode fazer com o botão apertado: olhar, esperar, mover e soltar.
-    public static let allowedWhileHeld: Set<String> = ["screenshot", "zoom", "wait", "mouse_move", "mouse_up", "mouse_down"]
+    public static let allowedWhileHeld: Set<String> = ["screenshot", "zoom", "wait", "wait_still", "changes", "mouse_move", "mouse_up", "mouse_down"]
 
     public private(set) var position: CGPoint?
     private var since = 0.0

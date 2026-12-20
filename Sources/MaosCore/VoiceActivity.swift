@@ -126,8 +126,35 @@ public func looksUnfinished(_ text: String) -> Bool {
     let t = text.trimmingCharacters(in: .whitespaces)
     guard let last = t.last, !".?!".contains(last) else { return false }
     let words = t.lowercased().split { !$0.isLetter }.map(String.init)
-    guard words.count >= 2, let w = words.last else { return false }
+    guard let w = words.last else { return false }
+    // Uma palavra só ("E", "Mas") também está pendurada; "para" sozinho é o comando de parar e nunca espera.
+    if words.count == 1 { return loneDanglingWords.contains(w) }
     return danglingWords.contains(w)
+}
+
+private let loneDanglingWords: Set<String> = ["e", "ou", "mas", "então", "porque", "que", "se", "depois", "também", "aí"]
+
+/// Junta pedaços de fala: uma frase que acabou pendurada ("E", "Volta lá pro Claude e") não vira pedido
+/// sozinha; ela espera e vai junto com a próxima frase. Frase completa passa direto, sem espera nenhuma.
+public struct PhraseJoiner: Sendable {
+    /// Depois disso, o pedaço pendurado é esquecido.
+    public static let maxWait = 20.0
+    private var held: (text: String, at: Double)?
+
+    public init() {}
+
+    /// Texto a usar agora, ou nil se o pedaço ficou guardado esperando o resto.
+    public mutating func take(_ text: String, at t: Double) -> String? {
+        let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if spoken.isEmpty { return text }
+        // Parar vale na hora e descarta o pedaço.
+        if voiceDecision(spoken, busy: true) == .stop { held = nil; return text }
+        var joined = spoken
+        if let h = held, t - h.at <= Self.maxWait { joined = h.text + " " + spoken }
+        held = nil
+        if looksUnfinished(joined) { held = (joined, t); return nil }
+        return joined
+    }
 }
 
 /// Texto da frase no motor novo da Apple: os trechos que ele já fechou ficam como estão;

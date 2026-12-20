@@ -42,6 +42,8 @@ func value(after flag: String, in args: [String]) -> String? {
     }
 }
 
+@Test func promptMentionsReferences() { #expect(systemPrompt.contains("ref_guardar")) }
+
 @Test func userMessageLineIsSingleLineJSON() throws {
     let line = userMessageLine("abre a\nCalculadora")
     #expect(line.filter { $0 == "\n" }.count == 1)

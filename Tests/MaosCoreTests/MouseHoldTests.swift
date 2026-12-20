@@ -56,3 +56,10 @@ import Testing
     for t in ["screenshot", "zoom", "wait", "mouse_move", "mouse_up"] { #expect(MouseHold.allowedWhileHeld.contains(t)) }
     for t in ["click", "drag", "drag_many", "key", "type", "press", "open_app", "scroll"] { #expect(!MouseHold.allowedWhileHeld.contains(t)) }
 }
+
+@Test func lookingToolsAreAllowedWhileHolding() {
+    #expect(MouseHold.allowedWhileHeld.contains("wait_still"))
+    #expect(MouseHold.allowedWhileHeld.contains("changes"))
+}
+
+@Test func alignIsNotAllowedWhileHeld() { #expect(!MouseHold.allowedWhileHeld.contains("alinhar")) }

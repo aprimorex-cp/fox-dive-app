@@ -18,6 +18,10 @@ final class Hands: @unchecked Sendable {
     var onReadTopic: ((String) -> HandsReply)?
     /// Acrescenta uma regra ao vocabulário da voz.
     var onVocabulary: ((String, String) async -> HandsReply)?
+    /// Motor de visão: serve a `screenshot` da memória quando o quadro mais recente é fresco.
+    var motor: Motor?
+    /// Uma referência foi guardada (nome e motivo): o app avisa o usuário no balão e no histórico.
+    var onReferenceSaved: ((String, String) -> Void)?
 
     // Estado lido pelas chamadas (threads do canal) e escrito pela thread principal: sempre sob a trava.
     private let lock = NSLock()
@@ -28,6 +32,10 @@ final class Hands: @unchecked Sendable {
     private var _hold = MouseHold()
     private var holdToken = 0
     private let clock = Date()
+    /// Fim da última ação que mexe na tela (mouse, teclado, abrir ou fechar app), no relógio do motor.
+    private var _lastActionEnd = Motor.clockNow()
+    /// Escala da sessão de cada referência (referência ÷ tela). Só em memória; zerada quando o Fox dorme.
+    private var _sessionScales: [String: Double] = [:]
     var stopped: Bool {
         get { lock.withLock { _stopped } }
         set {
@@ -37,7 +45,7 @@ final class Hands: @unchecked Sendable {
         }
     }
     private var now: Double { Date().timeIntervalSince(clock) }
-    private var mapping: ScreenMapping {
+    var mapping: ScreenMapping {
         get { lock.withLock { _mapping } }
         set { lock.withLock { _mapping = newValue } }
     }
@@ -49,6 +57,16 @@ final class Hands: @unchecked Sendable {
         get { lock.withLock { _appIndex } }
         set { lock.withLock { _appIndex = newValue } }
     }
+    private var lastActionEnd: Double {
+        get { lock.withLock { _lastActionEnd } }
+        set { lock.withLock { _lastActionEnd = newValue } }
+    }
+    var sessionScales: [String: Double] { lock.withLock { _sessionScales } }
+
+    /// Grava (ou apaga, com `nil`) a escala da sessão de uma referência, numa volta só da trava.
+    func setSessionScale(_ scale: Double?, for name: String) { lock.withLock { _sessionScales[name] = scale } }
+    /// Esquece as escalas da sessão. Chamado quando o Fox dorme.
+    func resetReferenceSession() { lock.withLock { _sessionScales = [:] } }
 
     init(permissions: @escaping () -> Permissions, confirm: @escaping (String) async -> String,
          status: @escaping (String) -> Void) {
@@ -62,7 +80,7 @@ final class Hands: @unchecked Sendable {
     }
 
     /// Checa de novo no meio de uma ação longa: o usuário pode ter assumido ou um app proibido pode ter vindo para a frente.
-    private func stillAllowed() throws {
+    func stillAllowed() throws {
         if stopped { throw Fail(description: "O usuário assumiu o controle. Pare e espere um novo pedido.") }
         if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, permissions().forbiddenApps.contains(front) {
             throw Fail(description: "Ação interrompida: o app da frente (\(front)) é proibido.")
@@ -70,6 +88,40 @@ final class Hands: @unchecked Sendable {
     }
 
     func perform(tool: String, args: [String: Any]) async -> HandsReply {
+        let started = Date()
+        let clock = ContinuousClock.now
+        let reply = await performUntimed(tool: tool, args: args)
+        if Permissions.handsTools[tool] == .input || tool == "open_app" || tool == "quit_app" {
+            lastActionEnd = Motor.clockNow()
+        }
+        let d = ContinuousClock.now - clock
+        let seconds = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+        Self.logTiming(tool: tool, at: started, seconds: seconds, isError: reply.isError)
+        return reply
+    }
+
+    /// Acrescenta a linha de tempo ao registro. Qualquer falha aqui é ignorada: o registro nunca derruba a ferramenta.
+    private static func logTiming(tool: String, at: Date, seconds: Double, isError: Bool) {
+        timingQueue.async {
+            let url = AppPaths.toolTimes
+            let line = Data(ToolTiming.line(tool: tool, at: at, seconds: seconds, isError: isError).utf8)
+            if let h = try? FileHandle(forWritingTo: url) {
+                defer { try? h.close() }
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: line)
+            } else {
+                try? line.write(to: url)
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            if size > LogCap.maxBytes, let data = try? Data(contentsOf: url) {
+                try? LogCap.trimmed(data).write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private static let timingQueue = DispatchQueue(label: "fox.tool-timing", qos: .utility)
+
+    private func performUntimed(tool: String, args: [String: Any]) async -> HandsReply {
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
         if let refusal = Policy.check(tool: tool, args: args, frontmostBundleId: front,
                                       permissions: permissions(), stopped: stopped) {
@@ -80,7 +132,7 @@ final class Hands: @unchecked Sendable {
         }
         if isHolding, !MouseHold.allowedWhileHeld.contains(tool) {
             releaseHeld(reason: nil)
-            return HandsReply(text: "Com o botão apertado só dá para screenshot, zoom, wait, mouse_move e mouse_up. Soltei o botão onde ele estava; confira a tela.", isError: true)
+            return HandsReply(text: "Com o botão apertado só dá para screenshot, zoom, changes, wait, wait_still, mouse_move e mouse_up. Soltei o botão onde ele estava; confira a tela.", isError: true)
         }
         if let budget = onStep?() {
             releaseHeld(reason: nil)
@@ -108,6 +160,7 @@ final class Hands: @unchecked Sendable {
         }
         guard let at else { return }
         post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: at, mouseButton: .left))
+        lastActionEnd = Motor.clockNow()
         if let reason { status("Soltei o botão do mouse sozinho: \(reason).") }
     }
 
@@ -150,25 +203,33 @@ final class Hands: @unchecked Sendable {
 
     struct Fail: Error, CustomStringConvertible { let description: String }
 
-    private func num(_ args: [String: Any], _ k: String) throws -> Double {
+    func num(_ args: [String: Any], _ k: String) throws -> Double {
         if let d = args[k] as? Double { return d }
         if let i = args[k] as? Int { return Double(i) }
         if let n = args[k] as? NSNumber { return n.doubleValue }
         throw Fail(description: "Falta o número \"\(k)\".")
     }
 
-    private func text(_ args: [String: Any], _ k: String) throws -> String {
+    func text(_ args: [String: Any], _ k: String) throws -> String {
         guard let s = args[k] as? String, !s.isEmpty else { throw Fail(description: "Falta o texto \"\(k)\".") }
         return s
     }
 
     private func run(_ tool: String, _ a: [String: Any]) async throws -> HandsReply {
         switch tool {
-        case "screenshot": return try await screenshot()
+        case "screenshot":
+            // Marca antes de capturar: o que mudar durante a captura aparece no próximo changes (contar duas vezes
+            // não faz mal; perder uma mudança faz).
+            motor?.markLook()
+            return try await screenshot()
         case "zoom":
             let rect = try ZoomRegion.screenRect(x: try num(a, "x"), y: try num(a, "y"),
                                                  width: try num(a, "width"), height: try num(a, "height"), mapping: mapping)
+            // A lupa vê só um pedaço: não conta como olhada, senão esconderia mudanças no resto da tela.
             return try await zoom(rect)
+        case "wait_still":
+            return try await waitStill(timeout: max(0.5, min(10, (try? num(a, "timeout")) ?? 3)))
+        case "changes": return try changes()
         case "ui_elements": return try uiElements()
         case "press": return try press(Int(try num(a, "id")))
         case "click":
@@ -235,6 +296,8 @@ final class Hands: @unchecked Sendable {
             return await v((a["wrong"] as? String) ?? "", try text(a, "right"))
         case "confirm":
             return HandsReply(text: await confirm(try text(a, "question")))
+        case "ref_guardar", "ref_lista", "ref_localizar", "ref_achar", "ref_diferencas", "ref_apagar", "alinhar":
+            return try await reference(tool, a)
         default:
             throw Fail(description: "Ferramenta desconhecida: \(tool).")
         }
@@ -269,6 +332,21 @@ final class Hands: @unchecked Sendable {
     }
 
     private func screenshot() async throws -> HandsReply {
+        let image = try await captureDisplay(cursor: true, motorFastPath: true)
+        guard let jpeg = jpegData(image) else { throw Fail(description: "Não consegui gerar a foto.") }
+        return HandsReply(text: "Foto da tela: \(image.width)×\(image.height) pixels.", imageJPEGBase64: jpeg.base64EncodedString())
+    }
+
+    /// Captura para as referências: tela inteira nos pixels da screenshot, sempre direta e sem o cursor
+    /// (os quadros do motor trazem o cursor). Atualiza `mapping`. Não marca olhada: quem marca é a `screenshot`.
+    func captureScreenImage() async throws -> CGImage {
+        try await captureDisplay(cursor: false, motorFastPath: false, hideForbiddenApps: true)
+    }
+
+    /// Captura a tela principal nos pixels da screenshot e atualiza `mapping`.
+    /// Com `motorFastPath`, serve o quadro fresco do motor quando há um.
+    /// Com `hideForbiddenApps` (as referências), as janelas dos apps proibidos não entram na imagem, nem atrás de outra.
+    private func captureDisplay(cursor: Bool, motorFastPath: Bool, hideForbiddenApps: Bool = false) async throws -> CGImage {
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -280,25 +358,67 @@ final class Hands: @unchecked Sendable {
         guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
             throw Fail(description: "Não encontrei a tela principal.")
         }
-        let me = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+        let hidden: Set<String> = hideForbiddenApps
+            ? Policy.referenceCaptureExclusions(running: content.applications.map(\.bundleIdentifier),
+                                                ownBundleId: Bundle.main.bundleIdentifier, permissions: permissions())
+            : Set([Bundle.main.bundleIdentifier].compactMap { $0 })
+        let excluded = content.applications.filter { hidden.contains($0.bundleIdentifier) }
+        let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
         let pointsW = Double(display.width), pointsH = Double(display.height)
         let scale = Double(filter.pointPixelScale)
         let (w, h) = ScreenMapping.imageSize(screenPixels: (Int(pointsW * scale), Int(pointsH * scale)))
+        // Motor ligado com um quadro fresco do mesmo tamanho: serve da memória, sem esperar a captura.
+        if motorFastPath, let image = motor?.freshFrame(lastActionEnd: lastActionEnd, expected: (w, h)) {
+            mapping = ScreenMapping(imageWidth: image.width, imageHeight: image.height, screenWidth: pointsW, screenHeight: pointsH)
+            return image
+        }
         let config = SCStreamConfiguration()
         config.width = w
         config.height = h
-        config.showsCursor = true
+        config.showsCursor = cursor
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         mapping = ScreenMapping(imageWidth: image.width, imageHeight: image.height, screenWidth: pointsW, screenHeight: pointsH)
-        guard let jpeg = jpegData(image) else { throw Fail(description: "Não consegui gerar a foto.") }
-        return HandsReply(text: "Foto da tela: \(image.width)×\(image.height) pixels.", imageJPEGBase64: jpeg.base64EncodedString())
+        return image
     }
 
-    private func jpegData(_ image: CGImage) -> Data? {
+    /// Espera a tela parar de mudar pelo motor de visão. Com o motor parado, espera até 1 s, como uma wait curta.
+    /// Esc ou o mouse do usuário no meio: volta na hora com o aviso de que ele assumiu.
+    private func waitStill(timeout: Double) async throws -> HandsReply {
+        let start = Motor.clockNow()
+        let userTookOver = Fail(description: "O usuário assumiu o controle. Pare e espere um novo pedido.")
+        if let motor, let r = await motor.waitStill(quiet: 0.4, timeout: timeout, stopped: { self.stopped }) {
+            if stopped { throw userTookOver }
+            return HandsReply(text: String(format: r.still ? "A tela parou depois de %.1f s (um detalhe pequeno ainda pode estar mudando)." : "A tela ainda mudava depois de %.1f s.", r.waited))
+        }
+        let limit = min(timeout, 1)
+        while !stopped, Motor.clockNow() - start < limit {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if stopped { throw userTookOver }
+        return HandsReply(text: String(format: "Motor de visão parado: esperei %.1f s.", Motor.clockNow() - start))
+    }
+
+    /// Só o pedaço da tela que mudou desde a última olhada, em pixels da última screenshot.
+    private func changes() throws -> HandsReply {
+        let m = mapping
+        guard let c = motor?.changesSinceLook(expected: (m.imageWidth, m.imageHeight)) else {
+            return HandsReply(text: "Motor de visão parado: use screenshot.")
+        }
+        guard let r = c.rect else { return HandsReply(text: "Nada mudou desde a sua última olhada (mudanças muito pequenas podem não aparecer).") }
+        if r.width * r.height * 2 > m.imageWidth * m.imageHeight {
+            return HandsReply(text: "Mudou quase toda a tela: use screenshot.")
+        }
+        // A olhada já foi marcada pelo motor, na mesma trava que leu as mudanças.
+        guard let crop = c.crop, let jpeg = jpegData(crop) else { throw Fail(description: "Não consegui gerar o recorte.") }
+        return HandsReply(text: "Mudou \(r.x),\(r.y) \(r.width)×\(r.height) (pixels da última screenshot).",
+                          imageJPEGBase64: jpeg.base64EncodedString())
+    }
+
+    /// JPEG da imagem. As fotos para o Claude usam 0,7; as referências guardadas, 0,92.
+    func jpegData(_ image: CGImage, quality: Double = 0.7) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
 
@@ -394,7 +514,7 @@ final class Hands: @unchecked Sendable {
 
     /// Arraste como de uma pessoa: segura a peça antes de mover, anda em etapas e para antes de soltar.
     /// Páginas que desenham num quadro só (jogos, quebra-cabeças) ignoram um arraste instantâneo.
-    private func drag(from a: CGPoint, to b: CGPoint) throws {
+    func drag(from a: CGPoint, to b: CGPoint) throws {
         move(to: a)
         try stillAllowed()
         post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))

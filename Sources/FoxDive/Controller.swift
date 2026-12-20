@@ -25,7 +25,7 @@ final class Shared: @unchecked Sendable {
 final class Controller: ObservableObject {
     enum Mode: Equatable { case hidden, input, listening, working, answer, confirm }
 
-    @Published var mode: Mode = .hidden
+    @Published var mode: Mode = .hidden { didSet { syncMotor() } }
     @Published var lines: [String] = []
     @Published var answer = ""
     @Published var isError = false
@@ -34,7 +34,7 @@ final class Controller: ObservableObject {
     @Published var permissions = Permissions.load(from: AppPaths.settings)
     @Published var history: [String] = []
     /// Modo conversa: o microfone continua ouvindo pedido após pedido.
-    @Published var conversation = false
+    @Published var conversation = false { didSet { syncMotor() } }
     @Published var heard = ""
     /// Último pedido, mostrado no alto do bloquinho.
     @Published var lastRequest = ""
@@ -43,7 +43,13 @@ final class Controller: ObservableObject {
     /// Emojis saindo do bichinho agora.
     @Published var particles: [Particle] = []
     /// Parado há um tempo: o bichinho dorme.
-    @Published var sleeping = false
+    @Published var sleeping = false {
+        didSet {
+            syncMotor()
+            // A escala da sessão das referências vale só enquanto o Fox está acordado.
+            if sleeping { hands?.resetReferenceSession() }
+        }
+    }
     private var lastInteraction = Date()
     /// As configurações mudaram durante uma tarefa: recomeça o cérebro quando ela acabar.
     private var restartWhenIdle = false
@@ -53,9 +59,12 @@ final class Controller: ObservableObject {
     private var quickFails = 0
     /// Troca de tarefa pela voz, esperando 2 s: dá tempo de juntar o resto da fala ou de cancelar com ⌥ Espaço.
     private var pendingSwitch: (text: String, task: Task<Void, Never>)?
+    /// Junta a frase pendurada com a próxima.
+    private var joiner = PhraseJoiner()
     static let switchGrace = 1.5
 
     var hands: Hands!
+    var motor: Motor!
     var server: HandsSocketServer?
     var brain: Brain?
     var takeover: Takeover!
@@ -75,10 +84,12 @@ final class Controller: ObservableObject {
 
     func start() {
         let token = AppPaths.token()
+        motor = Motor(permissions: { [shared] in shared.permissions })
         hands = Hands(
             permissions: { [shared] in shared.permissions },
             confirm: { [weak self] q in await self?.ask(q) ?? confirmReplyText(.no(note: nil)) },
             status: { _ in })
+        hands.motor = motor
         let maxSteps = maxSteps
         hands.onStep = { [shared] in
             shared.nextStep() > maxSteps
@@ -87,6 +98,9 @@ final class Controller: ObservableObject {
         }
         hands.onRemember = { [weak self] lesson, topic, when in
             await MainActor.run { self?.remember(lesson, topic: topic, when: when) ?? HandsReply(text: "O app fechou.", isError: true) }
+        }
+        hands.onReferenceSaved = { [weak self] name, reason in
+            Task { @MainActor in self?.referenceSaved(name, reason: reason) }
         }
         hands.onReadTopic = { topic in
             HandsReply(text: Knowledge.read(topic, KnowledgeStore.load(starter: Controller.starterLessons)))
@@ -195,6 +209,20 @@ final class Controller: ObservableObject {
         }
     }
 
+    /// O Fox guardou uma referência: o app avisa no balão e no histórico, como as lições.
+    func referenceSaved(_ name: String, reason: String) {
+        let line = "🖼️ Guardei a referência `\(name)`: \(reason)"
+        lines = Array((lines + [line]).suffix(4))
+        history.append(line)
+    }
+
+    /// Linha do menu: quantas referências há e quanto ocupam.
+    func referenceLibraryLine() -> String {
+        let library = RefLibrary(dir: AppPaths.references)
+        let count = (try? library.list().count).map(String.init) ?? "?"
+        return "Referências: \(count) · \(megabytesText(library.totalBytes())) MB"
+    }
+
     /// Abre a pasta da base de conhecimento no Finder (um documento por assunto, editável no TextEdit).
     func openNotebook() {
         _ = KnowledgeStore.load(starter: Self.starterLessons)
@@ -273,12 +301,28 @@ final class Controller: ObservableObject {
         if sleeping { sleeping = false }
     }
 
+    // MARK: - Motor de visão
+
+    /// Liga ou desliga o motor de visão conforme o estado do Fox. Chamado a cada mudança de `mode`,
+    /// `conversation`, `sleeping` e `hands.stopped`, e a cada tique das reações de fundo (conta a inatividade).
+    private func syncMotor() {
+        guard let motor, let hands else { return }
+        // Executando uma tarefa (ou esperando a confirmação no meio dela), o Fox está recebendo comandos:
+        // não conta como inatividade.
+        let idle = mode == .working || mode == .confirm ? 0 : Date().timeIntervalSince(lastInteraction)
+        motor.update(awake: conversation || mode != .hidden, sleeping: sleeping, stopped: hands.stopped, idleSeconds: idle)
+    }
+
+    /// Leitura do medidor para o menu; `nil` com o motor parado.
+    func motorReading() -> MotorReading? { motor?.reading() }
+
     /// Reações de fundo: digita enquanto trabalha, ouve, e dorme quando fica parado.
     private func startAmbient() {
         ambient = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_600_000_000)
                 guard let self else { return }
+                self.syncMotor()
                 switch self.mode {
                 case .working:
                     if Bool.random() { self.react(.typing) }
@@ -349,6 +393,7 @@ final class Controller: ObservableObject {
         case .turnStarted:
             // Só agora as mãos voltam: o resto da tarefa interrompida não pode mais clicar nada.
             hands.stopped = false
+            syncMotor()
         case .text(let t):
             answer = t
         case .finished(let text, let err):
@@ -400,6 +445,7 @@ final class Controller: ObservableObject {
     /// Começa do zero, mesmo no meio de um pedido.
     func newConversation() {
         hands.stopped = true
+        syncMotor()
         confirmReply?.resume(returning: .no(note: nil))
         confirmReply = nil
         takeover.disarm()
@@ -415,6 +461,7 @@ final class Controller: ObservableObject {
     /// Um pedido novo no meio de uma tarefa: para o que está fazendo na hora e faz o novo.
     func interrupt(with text: String) {
         hands.stopped = true
+        syncMotor()
         confirmReply?.resume(returning: .no(note: nil))
         confirmReply = nil
         brain?.stop()
@@ -424,6 +471,7 @@ final class Controller: ObservableObject {
 
     func stop(reason: String) {
         hands.stopped = true
+        syncMotor()
         confirmReply?.resume(returning: .no(note: nil))
         confirmReply = nil
         takeover.disarm()
@@ -484,6 +532,12 @@ final class Controller: ObservableObject {
 
     // MARK: - Voz e texto
 
+    /// "E aí, Siri, liga o Fox" (foxdive://ouvir): liga o modo conversa, sem desligar se já estiver ouvindo.
+    func startVoice() {
+        if conversation { balloon.show(); return }
+        toggleVoice()
+    }
+
     func toggleVoice() {
         if conversation { endConversation(); return }
         conversation = true
@@ -535,6 +589,7 @@ final class Controller: ObservableObject {
         if cancelSwitch() { lines = ["Não troquei: continuo a tarefa."] }
         conversation = false
         heard = ""
+        joiner = PhraseJoiner()
         voice.shutdown()
         if mode == .listening { hide() } else { balloon.show(); scheduleHide() }
     }
@@ -543,6 +598,17 @@ final class Controller: ObservableObject {
         heard = ""
         // Desligou o microfone no meio da frase: descarta o que foi ouvido.
         guard conversation || mode == .confirm else { return }
+        // Frase pendurada ("E", "Volta lá pro Claude e") espera e vai junto com a próxima.
+        if let joined = joiner.take(text, at: Date().timeIntervalSince1970) {
+            act(onPhrase: joined)
+        } else {
+            lines = Array((lines + ["… \(text)"]).suffix(4))
+            balloon.show()
+        }
+        afterPhrase(text)
+    }
+
+    private func act(onPhrase text: String) {
         if mode == .confirm {
             // Frase inteira: sim, não, sim com ressalva, ou outro pedido (que nunca vale como sim).
             answerConfirm(confirmAnswer(text))
@@ -556,10 +622,13 @@ final class Controller: ObservableObject {
             case .interrupt(let t):
                 // Já havia uma troca esperando: este pedaço é a continuação dela.
                 scheduleSwitch(pendingSwitch.map { $0.text + " " + text } ?? t)
-            case .endConversation: endConversation(); return
+            case .endConversation: endConversation()
             case .ignore: break
             }
         }
+    }
+
+    private func afterPhrase(_ text: String) {
         guard conversation else { return }
         // Erros seguidos sem ouvir nada (microfone ocupado, por exemplo) encerram o modo conversa.
         quickFails = (text.isEmpty && Date().timeIntervalSince(listenStarted) < 1) ? quickFails + 1 : 0

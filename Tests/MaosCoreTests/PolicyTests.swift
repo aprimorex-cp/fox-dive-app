@@ -32,3 +32,29 @@ func check(_ tool: String, _ args: [String: Any] = [:], front: String? = "com.ap
     #expect(check("wait", [:], p) == nil)
     #expect(check("nao_existe") != nil)
 }
+
+@Test func referenceSaveRefusesForbiddenFrontApp() {
+    let p = Permissions()
+    #expect(Policy.referenceSaveRefusal(frontmostBundleId: "com.apple.Terminal", permissions: p)
+            == "Não guardei: o app da frente (com.apple.Terminal) é proibido.")
+    #expect(Policy.referenceSaveRefusal(frontmostBundleId: "com.apple.Safari", permissions: p) == nil)
+    #expect(Policy.referenceSaveRefusal(frontmostBundleId: nil, permissions: p) == nil)
+}
+
+@Test func referenceDeleteOnlyOnPlainYes() {
+    #expect(Policy.referenceDeleteRefusal(reply: confirmReplyText(.yes(note: nil))) == nil)
+    let caveat = confirmReplyText(.yes(note: "mas só depois de terminar"))
+    #expect(Policy.referenceDeleteRefusal(reply: caveat) == "Não apaguei. Resposta do usuário: " + caveat)
+    let no = confirmReplyText(.no(note: "apaga a outra"))
+    #expect(Policy.referenceDeleteRefusal(reply: no) == "Não apaguei. Resposta do usuário: " + no)
+    #expect(Policy.referenceDeleteRefusal(reply: confirmReplyText(.ignore)) != nil)
+}
+
+@Test func referenceCaptureHidesEveryForbiddenApp() {
+    var p = Permissions()
+    p.forbiddenApps = ["com.apple.Terminal", "com.1password.1password"]
+    let hidden = Policy.referenceCaptureExclusions(running: ["com.apple.Safari", "com.apple.Terminal", nil, "com.fox.app"],
+                                                   ownBundleId: "com.fox.app", permissions: p)
+    #expect(hidden == ["com.apple.Terminal", "com.fox.app"])
+    #expect(Policy.referenceCaptureExclusions(running: ["com.apple.Safari"], ownBundleId: nil, permissions: p).isEmpty)
+}

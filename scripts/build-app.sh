@@ -19,6 +19,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Fox Dive</string>
+    <key>CFBundleURLSchemes</key><array><string>foxdive</string></array>
+  </dict></array>
   <key>NSMicrophoneUsageDescription</key><string>Para ouvir seus pedidos por voz. O áudio não sai do Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Para transformar sua fala em texto no próprio Mac.</string>
 </dict></plist>

@@ -17,6 +17,12 @@ enum AppPaths {
     static var notebook: URL { support.appendingPathComponent("memoria.md") }
     /// Base de conhecimento do Fox: um documento .md por assunto.
     static var knowledge: URL { support.appendingPathComponent("conhecimento", isDirectory: true) }
+    /// Quanto dura cada ferramenta do Fox (uma linha por chamada).
+    static var toolTimes: URL { support.appendingPathComponent("ferramentas-tempos.log") }
+    /// Consumo do motor de visão, uma linha a cada 10 s com ele ligado.
+    static var motorLog: URL { support.appendingPathComponent("motor-consumo.log") }
+    /// Biblioteca de referências do Fox: imagens-objetivo e o índice `referencias.json`.
+    static var references: URL { support.appendingPathComponent("referencias", isDirectory: true) }
     /// Pasta onde o cérebro roda: as sessões dele ficam separadas das outras do Claude Code.
     static let brainFolder: URL = {
         let url = support.appendingPathComponent("cerebro", isDirectory: true)

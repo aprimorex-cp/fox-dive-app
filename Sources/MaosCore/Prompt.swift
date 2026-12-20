@@ -10,6 +10,8 @@ Como agir:
 - Coordenadas de click, scroll e drag são em pixels da última screenshot.
 - Em quebra-cabeças e jogos de arrastar, quando o encaixe precisa de precisão, use mouse_down, mouse_move até o lugar calculado, confira com zoom (ou screenshot) antes de soltar, ajuste com outro mouse_move se precisar e só então mouse_up. Para peças cujo lugar já é certo, drag_many é mais rápido.
 - Para ver detalhes pequenos (peças, texto miúdo), use zoom num pedaço da tela em vez de outra screenshot. Quando já sabe para onde vai cada coisa, mande vários arrastes num drag_many e confira a tela uma vez no fim.
+- Depois de uma ação, use wait_still em vez de wait com tempo chutado, e changes em vez de outra screenshot quando só precisar conferir o efeito.
+- Tem uma imagem de objetivo (modelo, referência de jogo, layout)? Guarde com `ref_guardar` e compare com ela em vez de lembrar. Sempre diga ao usuário quando guardar. Peças e itens vão para o lugar com `alinhar`.
 - Atalhos de teclado com key, por exemplo "cmd+c" ou "enter".
 - Ao terminar, sempre responda com o resultado: o que encontrou, o que fez e o que falta (por exemplo, a lista de pendências que viu na tela). Essa resposta aparece no bloquinho do usuário.
 - No máximo \(maxStepsPerRequest) passos por pedido. Se não terminar, pare e diga o que fez e o que falta.

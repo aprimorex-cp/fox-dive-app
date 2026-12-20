@@ -60,3 +60,27 @@ let gmail = ["gmail": ["search_threads", "send_message"]]
     try p.save(to: url)
     #expect(Permissions.load(from: url) == p)
 }
+
+@Test func motorToolsNeedScreenPermission() {
+    var p = Permissions()
+    p.seeScreen = false
+    #expect(!p.allowedHandsTools().contains("wait_still") && !p.allowedHandsTools().contains("changes"))
+    p.seeScreen = true
+    #expect(p.allowedHandsTools().contains("wait_still") && p.allowedHandsTools().contains("changes"))
+}
+
+@Test func referenceToolsHaveTheRightGroups() {
+    #expect(Permissions.handsTools["ref_guardar"] == .screen && Permissions.handsTools["ref_localizar"] == .screen)
+    #expect(Permissions.handsTools["ref_lista"] == .always && Permissions.handsTools["ref_apagar"] == .always)
+}
+
+@Test func findAndDiffAreScreenTools() {
+    #expect(Permissions.handsTools["ref_achar"] == .screen && Permissions.handsTools["ref_diferencas"] == .screen)
+    let names = toolCatalog.compactMap { $0["name"] as? String }
+    #expect(names.contains("ref_achar") && names.contains("ref_diferencas"))
+}
+
+@Test func alignIsAnInputTool() {
+    #expect(Permissions.handsTools["alinhar"] == .input)
+    #expect(toolCatalog.contains { ($0["name"] as? String) == "alinhar" })
+}

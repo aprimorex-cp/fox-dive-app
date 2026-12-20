@@ -62,11 +62,13 @@ public struct Permissions: Codable, Equatable, Sendable {
     public init() {}
 
     public static let handsTools: [String: HandsGroup] = [
-        "screenshot": .screen, "zoom": .screen, "ui_elements": .screen,
+        "screenshot": .screen, "zoom": .screen, "ui_elements": .screen, "wait_still": .screen, "changes": .screen,
+        "ref_guardar": .screen, "ref_localizar": .screen, "ref_achar": .screen, "ref_diferencas": .screen,
         "press": .input, "click": .input, "type": .input, "key": .input, "scroll": .input, "drag": .input, "drag_many": .input,
-        "mouse_down": .input, "mouse_move": .input, "mouse_up": .input,
+        "mouse_down": .input, "mouse_move": .input, "mouse_up": .input, "alinhar": .input,
         "open_app": .apps, "quit_app": .apps, "apps": .apps,
         "wait": .always, "confirm": .always, "remember": .always, "read_topic": .always, "add_voice_correction": .always,
+        "ref_lista": .always, "ref_apagar": .always,
     ]
 
     public func enabled(_ group: HandsGroup) -> Bool {

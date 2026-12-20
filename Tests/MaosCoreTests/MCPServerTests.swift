@@ -44,3 +44,13 @@ func json(_ s: String?) -> [String: Any] {
 @Test func notificationGetsNoReply() async {
     #expect(await MCPServer(client: FakeClient()).handle(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == nil)
 }
+
+@Test func catalogListsTheMotorTools() {
+    let names = toolCatalog.compactMap { $0["name"] as? String }
+    #expect(names.contains("wait_still") && names.contains("changes"))
+}
+
+@Test func referenceToolsAreInTheCatalog() {
+    let names = toolCatalog.compactMap { $0["name"] as? String }
+    for n in ["ref_guardar", "ref_lista", "ref_localizar", "ref_apagar"] { #expect(names.contains(n)) }
+}

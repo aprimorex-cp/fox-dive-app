@@ -50,6 +50,8 @@ final class AudioFeed: @unchecked Sendable {
     }
 
     var heardSpeech: Bool { lock.withLock { detector.hasSpeech } }
+    /// O microfone está ouvindo voz agora.
+    var speakingNow: Bool { lock.withLock { detector.speaking } }
 
     func append(_ b: AVAudioPCMBuffer) {
         var level: Float = 0
@@ -113,6 +115,8 @@ final class Voice {
     private var ending = false
     /// Quando a fala acabou (finish), para medir quanto o motor leva para terminar de escrever.
     private var finishAt: Date?
+    /// Por que a frase terminou (vai para o registro de tempos).
+    private var endReason = ""
     /// Frase parada no meio ("E veja se…"): espera até esta hora pelo resto antes de entregar.
     private var holdUntil: Date?
     static let unfinishedExtraSeconds = 1.2
@@ -267,7 +271,7 @@ final class Voice {
 
     private func modernEnded(phrase: Int) {
         guard phrase == phraseId, phraseOpen else { return }
-        if ending { deliver() } else { finish() }
+        if ending { deliver() } else { finish("o motor encerrou") }
     }
 
     /// Um trecho novo do ditado dentro da mesma frase. O anterior termina sozinho e entrega o texto final dele.
@@ -327,7 +331,7 @@ final class Voice {
             if looksUnfinished(currentText) {
                 holdUntil = Date().addingTimeInterval(Self.unfinishedExtraSeconds)
             } else {
-                finish()
+                finish("silêncio")
             }
         }
     }
@@ -335,20 +339,23 @@ final class Voice {
     private func tick() {
         guard phraseOpen, !ending else { return }
         let now = Date()
-        if let h = holdUntil, now >= h { finish(); return }
+        // Ainda falando: o ditado pode estar atrasado, mas a frase não acabou.
+        if feed.speakingNow { lastProgress = now }
+        if let h = holdUntil, now >= h { finish("silêncio depois de frase pendurada"); return }
         let empty = currentText.isEmpty
         // Ninguém falou em 8 s: fecha a frase vazia (o controlador decide se continua ouvindo).
-        if empty, !feed.heardSpeech, now.timeIntervalSince(phraseStart) > 8 { finish(); return }
+        if empty, !feed.heardSpeech, now.timeIntervalSince(phraseStart) > 8 { finish("ninguém falou"); return }
         // Barulho que não deixa o silêncio chegar: sem palavra nova há 3,5 s, a frase acabou.
-        if !empty, now.timeIntervalSince(lastProgress) > Self.stallSeconds { finish(); return }
-        if now.timeIntervalSince(phraseStart) > 120 { finish() }
+        if !empty, now.timeIntervalSince(lastProgress) > Self.stallSeconds { finish("sem palavra nova em 3,5 s"); return }
+        if now.timeIntervalSince(phraseStart) > 120 { finish("limite de 2 min") }
     }
 
     /// Fecha a frase: espera o ditado entregar as últimas palavras (centésimos de segundo) e entrega o texto.
     /// O áudio que chega depois fica guardado para a próxima frase.
-    func finish() {
+    func finish(_ why: String = "pedido") {
         guard phraseOpen, !ending else { return }
         ending = true
+        endReason = why
         finishAt = Date()
         feed.set(nil)
         let id = phraseId
@@ -375,8 +382,8 @@ final class Voice {
         if let t = finishAt {
             let words = currentText.split(whereSeparator: \.isWhitespace).count
             logTiming(usingModern
-                ? PhraseTiming.line(seconds: Date().timeIntervalSince(t), words: words, timedOut: timedOut)
-                : "motor ANTIGO (pode cortar nas pausas) | \(words) palavras")
+                ? PhraseTiming.line(seconds: Date().timeIntervalSince(t), words: words, timedOut: timedOut) + " | fim: \(endReason)"
+                : "motor ANTIGO (pode cortar nas pausas) | \(words) palavras | fim: \(endReason)")
         }
         finishAt = nil
         phraseOpen = false

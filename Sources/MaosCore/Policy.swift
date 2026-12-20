@@ -66,6 +66,26 @@ public enum Policy {
         return full == folder || full.hasPrefix(folder + "/")
     }
 
+    /// Recusa de `ref_guardar` com um app proibido na frente. Checada antes da captura e de novo antes de gravar.
+    public static func referenceSaveRefusal(frontmostBundleId: String?, permissions: Permissions) -> String? {
+        guard let id = frontmostBundleId, permissions.forbiddenApps.contains(id) else { return nil }
+        return "Não guardei: o app da frente (\(id)) é proibido."
+    }
+
+    /// `ref_apagar` só apaga com o "Sim." puro do confirm: apagar não tem volta, e uma ressalva precisa ser lida antes.
+    /// Qualquer outra resposta guarda a referência e devolve o que o usuário disse; nil quando pode apagar.
+    public static func referenceDeleteRefusal(reply: String) -> String? {
+        reply == confirmReplyText(.yes(note: nil)) ? nil : "Não apaguei. Resposta do usuário: " + reply
+    }
+
+    /// Apps que a captura das referências não desenha: o próprio app e todo app proibido aberto,
+    /// mesmo atrás de outro (assim nada dele chega a uma referência guardada).
+    public static func referenceCaptureExclusions(running: [String?], ownBundleId: String?, permissions: Permissions) -> Set<String> {
+        var out = Set(running.compactMap { $0 }.filter { permissions.forbiddenApps.contains($0) })
+        if let ownBundleId { out.insert(ownBundleId) }
+        return out
+    }
+
     public static func isForbidden(appName: String, permissions: Permissions) -> Bool {
         var n = appName.lowercased().trimmingCharacters(in: .whitespaces)
         if n.hasSuffix(".app") { n.removeLast(4) }
